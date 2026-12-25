@@ -269,7 +269,8 @@ def render_sidebar():
     if model_info:
         st.sidebar.markdown("### 🎯 Model Info")
         st.sidebar.markdown(f"**Model:** {model_info.get('model_name', 'N/A')}")
-        st.sidebar.markdown(f"**CV Score:** {model_info.get('cv_score', 0):.4f}")
+        # train_fast.py saves the F1-score on the test orders under this name
+        st.sidebar.markdown(f"**Test F1-Score:** {model_info.get('cv_score', 0):.4f}")
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("""
@@ -723,6 +724,12 @@ def render_model_performance():
         use_container_width=True
     )
 
+    st.caption(
+        "CV_Score is too high: SMOTE ran before the data was split into folds, so orders that SMOTE made up "
+        "from a validation order could be in the training fold. With SMOTE inside each fold, XGBoost scores 0.785 "
+        "instead of 0.847. The other columns are measured on test orders and are not affected."
+    )
+
     # Load and display saved figures
     st.markdown("### 📈 Evaluation Visualizations")
 
@@ -775,7 +782,7 @@ def render_insights():
         st.markdown("""
         <div class="info-box">
             <h4>📍 Distance Impact</h4>
-            <p>Orders with distance > 20 km have <strong>3x higher</strong> delay probability.
+            <p>Orders with distance > 20 km are delayed <strong>1.6x</strong> as often (35% against 22%).
             Consider prioritizing nearby warehouse allocation for long-distance orders.</p>
         </div>
         """, unsafe_allow_html=True)
@@ -783,7 +790,8 @@ def render_insights():
         st.markdown("""
         <div class="info-box">
             <h4>🌧️ Weather Sensitivity</h4>
-            <p>Stormy and Sandstorm conditions increase delays by <strong>45%</strong>.
+            <p>Cloudy and foggy orders are delayed most often (<strong>35%</strong>). In storms and
+            sandstorms it is 19%, in sunshine 9%.
             Implement weather-aware routing and customer notifications.</p>
         </div>
         """, unsafe_allow_html=True)
@@ -791,9 +799,9 @@ def render_insights():
     with col2:
         st.markdown("""
         <div class="info-box">
-            <h4>🕐 Rush Hour Effect</h4>
-            <p>Orders placed during rush hours (8-10 AM, 5-7 PM) show <strong>25%</strong>
-            higher delay rates. Consider traffic-aware scheduling.</p>
+            <h4>🕐 Evening Peak</h4>
+            <p>Orders placed from 19:00 to 21:59 are delayed most often (<strong>40%</strong>, against 15% at
+            other hours). Rush hour as a whole is no worse than the rest of the day (22% against 24%).</p>
         </div>
         """, unsafe_allow_html=True)
 

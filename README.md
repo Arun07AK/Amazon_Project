@@ -57,6 +57,8 @@
 | KNN | 61.9% | 0.617 |
 | Logistic Regression | 55.3% | 0.548 |
 
+These are scores on 8,748 test orders that no model was trained on. The `CV_Score` column in `reports/model_comparison.csv` is higher (0.847 for XGBoost) because SMOTE ran before the data was split into folds, so orders that SMOTE made up from a validation order could be in the training fold. With SMOTE inside each fold, XGBoost's cross-validation F1 is 0.785, close to its test score.
+
 ---
 
 ## Architecture
@@ -282,25 +284,29 @@ Multi-class classification to predict delivery delay risk:
 ## Key Findings
 
 ### Top Predictive Features
+XGBoost's own importance (gain), as in the Feature Importance chart above:
+
 | Rank | Feature | Importance |
 |------|---------|------------|
 | 1 | Agent Rating | 0.146 |
 | 2 | Distance × Traffic | 0.121 |
 | 3 | Weather Encoded | 0.104 |
-| 4 | Risk Score | 0.092 |
-| 5 | Distance (km) | 0.088 |
+| 4 | Product Category | 0.094 |
+| 5 | Traffic Level | 0.076 |
+
+By SHAP (the SHAP Analysis chart above), Distance × Traffic is first, then Agent Rating, Agent Age and Weather. In `reports/shap_importance.csv` and `shap_vs_model_importance.png` the numbers are next to the wrong features; step 4 of the pipeline now writes them correctly.
 
 ### Insights
 - Higher agent ratings correlate with faster deliveries
-- Stormy weather increases delays by ~45%
-- Rush hour orders have ~25% higher delay rate
-- Long distance + heavy traffic = highest risk
+- Cloudy and foggy orders are late most often: 35% are Delayed, against 19% in storms and sandstorms and 9% in sunshine
+- Rush hour (8-10, 17-19) does not raise delays by itself: 22% of its orders are Delayed, against 24% at other hours. Orders placed from 19:00 to 21:59 are the late ones (40%)
+- Long distance + heavy traffic = highest risk: 52% of orders over 10 km in a traffic jam are Delayed, against 1% of shorter ones in low traffic
 
 ### Business Recommendations
 1. Proactively notify customers for at-risk deliveries
 2. Assign high-rated agents to high-risk orders
 3. Implement weather-aware routing
-4. Optimize scheduling around rush hours
+4. Optimize scheduling around the evening peak (19:00 to 21:59)
 
 ---
 
