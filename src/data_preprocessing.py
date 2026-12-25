@@ -159,13 +159,13 @@ class MissingValueHandler:
             if self.df[col].dtype in ['int64', 'float64']:
                 # Numerical: use median (robust to outliers)
                 median_val = self.df[col].median()
-                self.df[col].fillna(median_val, inplace=True)
+                self.df[col] = self.df[col].fillna(median_val)
                 self.imputation_stats[col] = {'strategy': 'median', 'value': median_val}
                 print(f"  → {col}: Filled {missing_count} ({missing_pct:.2f}%) with median = {median_val:.2f}")
             else:
                 # Categorical: use mode
                 mode_val = self.df[col].mode()[0] if len(self.df[col].mode()) > 0 else 'Unknown'
-                self.df[col].fillna(mode_val, inplace=True)
+                self.df[col] = self.df[col].fillna(mode_val)
                 self.imputation_stats[col] = {'strategy': 'mode', 'value': mode_val}
                 print(f"  → {col}: Filled {missing_count} ({missing_pct:.2f}%) with mode = '{mode_val}'")
 
@@ -520,9 +520,9 @@ class PreprocessingPipeline:
         for col in self.feature_columns:
             if self.df[col].isnull().any():
                 if self.df[col].dtype in ['int64', 'float64']:
-                    self.df[col].fillna(self.df[col].median(), inplace=True)
+                    self.df[col] = self.df[col].fillna(self.df[col].median())
                 else:
-                    self.df[col].fillna(0, inplace=True)
+                    self.df[col] = self.df[col].fillna(0)
 
         # Step 8: Split Data
         print("\n" + "=" * 60)
