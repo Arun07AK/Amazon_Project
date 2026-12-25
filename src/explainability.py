@@ -25,6 +25,28 @@ PROCESSED_DATA_PATH = "data/processed/"
 MODEL_PATH = "models/"
 FIGURES_PATH = "reports/figures/"
 
+def delayed_class_values(shap_values):
+    """Return the SHAP values of the Delayed class, one row per order and one column per feature.
+
+    Old versions of shap return a list with one array per class. Newer ones
+    return a single array of orders x features x classes.
+    """
+    if isinstance(shap_values, list):
+        return shap_values[2]
+    return shap_values[:, :, 2]
+
+
+def importance_table(delayed_shap, feature_names, model_importances=None):
+    """Return each feature's mean absolute SHAP value, and the model's own importance, largest first."""
+    table = pd.DataFrame({
+        'Feature': feature_names,
+        'SHAP_Importance': np.abs(delayed_shap).mean(axis=0)
+    })
+    if model_importances is not None:
+        table['Model_Importance'] = model_importances
+    return table.sort_values('SHAP_Importance', ascending=False)
+
+
 def main():
     print("\n" + "=" * 60)
     print("AMAZON SUPPLY CHAIN INTELLIGENCE")
@@ -54,6 +76,7 @@ def main():
     # Create SHAP explainer
     explainer = shap.TreeExplainer(model)
     shap_values = explainer.shap_values(X_sample)
+    delayed_shap = delayed_class_values(shap_values)
 
     print("  ✓ SHAP values computed")
 
@@ -81,10 +104,7 @@ def main():
 
     # Just create one detailed summary plot for the Delayed class
     plt.figure(figsize=(12, 8))
-    if isinstance(shap_values, list):
-        shap.summary_plot(shap_values[2], X_sample, feature_names=feature_names, show=False)
-    else:
-        shap.summary_plot(shap_values, X_sample, feature_names=feature_names, show=False)
+    shap.summary_plot(delayed_shap, X_sample, feature_names=feature_names, show=False)
     plt.title('SHAP Values - Impact on Delay Prediction', fontsize=14, fontweight='bold')
     plt.tight_layout()
     plt.savefig(f"{FIGURES_PATH}shap_summary_delayed.png", dpi=150, bbox_inches='tight')
@@ -96,28 +116,9 @@ def main():
     # =========================================================================
     print("\n▶ Calculating SHAP-based feature importance...")
 
-    # Debug shape info
-    if isinstance(shap_values, list):
-        print(f"  → SHAP values: list of {len(shap_values)} arrays")
-        print(f"  → First array shape: {shap_values[0].shape}")
-        # Multi-class: use first class or average
-        mean_abs_shap = np.abs(shap_values[2]).mean(axis=0)  # Use delayed class
-    else:
-        print(f"  → SHAP values shape: {shap_values.shape}")
-        mean_abs_shap = np.abs(shap_values).mean(axis=0)
-
-    # Ensure 1D
-    if len(mean_abs_shap.shape) > 1:
-        mean_abs_shap = mean_abs_shap.flatten()
-
-    print(f"  → Mean SHAP shape: {mean_abs_shap.shape}")
-    print(f"  → Number of features: {len(feature_names)}")
-
-    # Create importance dataframe
-    importance_df = pd.DataFrame({
-        'Feature': feature_names[:len(mean_abs_shap)],
-        'SHAP_Importance': mean_abs_shap[:len(feature_names)]
-    }).sort_values('SHAP_Importance', ascending=False)
+    importance_df = importance_table(
+        delayed_shap, feature_names, getattr(model, 'feature_importances_', None)
+    )
 
     top_features = importance_df['Feature'].head(10).tolist()
     print("  ✓ Feature importance calculated")
@@ -130,12 +131,8 @@ def main():
     try:
         # Get one example
         example_idx = 0
-        if isinstance(shap_values, list):
-            sv = shap_values[2][example_idx]  # Delayed class
-            base_val = explainer.expected_value[2]
-        else:
-            sv = shap_values[example_idx]
-            base_val = explainer.expected_value
+        sv = delayed_shap[example_idx]
+        base_val = explainer.expected_value[2]
 
         plt.figure(figsize=(12, 8))
         shap.waterfall_plot(
@@ -160,10 +157,6 @@ def main():
     # 5. Feature Importance Comparison
     # =========================================================================
     print("\n▶ Creating feature importance comparison...")
-
-    # Model-based importance
-    if hasattr(model, 'feature_importances_'):
-        importance_df['Model_Importance'] = model.feature_importances_
 
     fig, ax = plt.subplots(figsize=(12, 8))
 
