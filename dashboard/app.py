@@ -23,7 +23,13 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import joblib
 import os
+import sys
 from datetime import datetime, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from data_preprocessing import OrderPreprocessor
 
 # ============================================================================
 # PAGE CONFIGURATION
@@ -169,6 +175,13 @@ def load_model():
         return None, None
 
 
+@st.cache_resource
+def load_order_preprocessor():
+    """Load the category codes and the scaler that the model was trained with."""
+    df = load_data()
+    return None if df is None else OrderPreprocessor(df)
+
+
 @st.cache_data
 def load_model_results():
     """Load model comparison results."""
@@ -256,7 +269,8 @@ def render_sidebar():
     if model_info:
         st.sidebar.markdown("### 🎯 Model Info")
         st.sidebar.markdown(f"**Model:** {model_info.get('model_name', 'N/A')}")
-        st.sidebar.markdown(f"**CV Score:** {model_info.get('cv_score', 0):.4f}")
+        # train_fast.py saves the F1-score on the test orders under this name
+        st.sidebar.markdown(f"**Test F1-Score:** {model_info.get('cv_score', 0):.4f}")
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("""
@@ -418,6 +432,10 @@ def render_prediction():
         st.error("Model not loaded. Please train the model first.")
         return
 
+    preprocessor = load_order_preprocessor()
+    if preprocessor is None:
+        return
+
     # Input form
     st.markdown("### 📝 Order Details")
 
@@ -446,69 +464,34 @@ def render_prediction():
     col1, col2 = st.columns(2)
 
     with col1:
-        is_weekend = st.checkbox("Weekend Delivery")
-        is_rush_hour = st.checkbox("Rush Hour (8-10 AM or 5-7 PM)")
-
-    with col2:
         day_of_week = st.selectbox("Day of Week", list(range(7)),
                                    format_func=lambda x: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][x])
+
+    with col2:
         month = st.selectbox("Month", list(range(1, 13)))
+
+    st.caption("Weekend and rush hour (8:00-10:59 and 17:00-19:59) are worked out from the day and the order hour.")
 
     # Predict button
     if st.button("🔮 Predict Delivery Risk", use_container_width=True):
 
         # Prepare features
-        weather_severity_map = {'Sunny': 1, 'Cloudy': 2, 'Windy': 3, 'Fog': 4, 'Stormy': 5, 'Sandstorms': 5}
-        traffic_map = {'Low': 1, 'Medium': 2, 'High': 3, 'Jam': 4}
-        weather_encoded_map = {'Sunny': 5, 'Cloudy': 0, 'Windy': 6, 'Fog': 1, 'Stormy': 4, 'Sandstorms': 3}
-        traffic_encoded_map = {'Low': 2, 'Medium': 3, 'High': 0, 'Jam': 1}
-        vehicle_encoded_map = {'motorcycle': 2, 'scooter': 3, 'bicycle': 0, 'van': 4}
-        area_encoded_map = {'Urban': 3, 'Semi-Urban': 2, 'Metropolitian': 0, 'Other': 1}
-        category_encoded_map = {
-            'Electronics': 5, 'Clothing': 3, 'Sports': 13, 'Cosmetics': 4, 'Toys': 15,
-            'Grocery': 6, 'Books': 1, 'Kitchen': 8, 'Home': 7, 'Shoes': 12
-        }
-        time_period_map = {
-            'Morning': 1, 'Afternoon': 0, 'Evening': 2, 'Night': 3
-        }
-
-        # Determine time period
-        if 6 <= order_hour < 12:
-            time_period = 'Morning'
-        elif 12 <= order_hour < 17:
-            time_period = 'Afternoon'
-        elif 17 <= order_hour < 21:
-            time_period = 'Evening'
-        else:
-            time_period = 'Night'
-
-        weather_severity = weather_severity_map.get(weather, 2)
-        traffic_val = traffic_map.get(traffic, 2)
-
-        features = {
+        order = pd.DataFrame([{
             'agent_age': agent_age,
             'agent_rating': agent_rating,
             'distance_km': distance_km,
             'day_of_week': day_of_week,
             'month': month,
-            'is_weekend': int(is_weekend),
             'order_hour': order_hour,
-            'is_rush_hour': int(is_rush_hour),
-            'pickup_delay_mins': 15,  # Default
-            'weather_severity': weather_severity,
-            'distance_traffic_interaction': distance_km * traffic_val,
-            'risk_score': distance_km * 0.3 + weather_severity * 10 + int(is_rush_hour) * 15,
-            'agent_experience_score': agent_rating * (1 - (agent_age - 20) / 40),
-            'weather_encoded': weather_encoded_map.get(weather, 0),
-            'traffic_encoded': traffic_encoded_map.get(traffic, 0),
-            'vehicle_encoded': vehicle_encoded_map.get(vehicle, 0),
-            'area_encoded': area_encoded_map.get(area, 0),
-            'category_encoded': category_encoded_map.get(category, 0),
-            'time_period_encoded': time_period_map.get(time_period, 0)
-        }
-
-        # Create DataFrame for prediction
-        input_df = pd.DataFrame([features])
+            'pickup_delay_mins': 0,  # Not asked for; 84% of the dataset's orders have 0
+            'weather': weather,
+            'traffic': traffic,
+            'vehicle': vehicle,
+            'area': area,
+            'category': category
+        }])
+        features = preprocessor.features(order)
+        input_df = preprocessor.scale(features)
 
         # Make prediction
         prediction = model.predict(input_df)[0]
@@ -547,7 +530,7 @@ def render_prediction():
 
         # Recommendations
         st.markdown("#### 💡 Recommendations")
-        recommendations = get_recommendation(prediction, features)
+        recommendations = get_recommendation(prediction, features.iloc[0])
         for rec in recommendations:
             st.markdown(rec)
 
@@ -741,6 +724,12 @@ def render_model_performance():
         use_container_width=True
     )
 
+    st.caption(
+        "CV_Score is too high: SMOTE ran before the data was split into folds, so orders that SMOTE made up "
+        "from a validation order could be in the training fold. With SMOTE inside each fold, XGBoost scores 0.785 "
+        "instead of 0.847. The other columns are measured on test orders and are not affected."
+    )
+
     # Load and display saved figures
     st.markdown("### 📈 Evaluation Visualizations")
 
@@ -793,7 +782,7 @@ def render_insights():
         st.markdown("""
         <div class="info-box">
             <h4>📍 Distance Impact</h4>
-            <p>Orders with distance > 20 km have <strong>3x higher</strong> delay probability.
+            <p>Orders with distance > 20 km are delayed <strong>1.6x</strong> as often (35% against 22%).
             Consider prioritizing nearby warehouse allocation for long-distance orders.</p>
         </div>
         """, unsafe_allow_html=True)
@@ -801,7 +790,8 @@ def render_insights():
         st.markdown("""
         <div class="info-box">
             <h4>🌧️ Weather Sensitivity</h4>
-            <p>Stormy and Sandstorm conditions increase delays by <strong>45%</strong>.
+            <p>Cloudy and foggy orders are delayed most often (<strong>35%</strong>). In storms and
+            sandstorms it is 19%, in sunshine 9%.
             Implement weather-aware routing and customer notifications.</p>
         </div>
         """, unsafe_allow_html=True)
@@ -809,9 +799,9 @@ def render_insights():
     with col2:
         st.markdown("""
         <div class="info-box">
-            <h4>🕐 Rush Hour Effect</h4>
-            <p>Orders placed during rush hours (8-10 AM, 5-7 PM) show <strong>25%</strong>
-            higher delay rates. Consider traffic-aware scheduling.</p>
+            <h4>🕐 Evening Peak</h4>
+            <p>Orders placed from 19:00 to 21:59 are delayed most often (<strong>40%</strong>, against 15% at
+            other hours). Rush hour as a whole is no worse than the rest of the day (22% against 24%).</p>
         </div>
         """, unsafe_allow_html=True)
 

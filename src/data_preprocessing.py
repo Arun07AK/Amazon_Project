@@ -52,6 +52,20 @@ class Config:
     }
 
 
+CATEGORICAL_COLUMNS = ['weather', 'traffic', 'vehicle', 'area', 'category', 'time_period']
+
+# The model's inputs, in the order it was trained on
+FEATURE_COLUMNS = [
+    'agent_age', 'agent_rating', 'distance_km',
+    'day_of_week', 'month', 'is_weekend', 'order_hour',
+    'is_rush_hour', 'pickup_delay_mins',
+    'weather_severity', 'distance_traffic_interaction',
+    'risk_score', 'agent_experience_score',
+    'weather_encoded', 'traffic_encoded', 'vehicle_encoded',
+    'area_encoded', 'category_encoded', 'time_period_encoded'
+]
+
+
 # ============================================================================
 # DATA LOADER
 # ============================================================================
@@ -159,13 +173,13 @@ class MissingValueHandler:
             if self.df[col].dtype in ['int64', 'float64']:
                 # Numerical: use median (robust to outliers)
                 median_val = self.df[col].median()
-                self.df[col].fillna(median_val, inplace=True)
+                self.df[col] = self.df[col].fillna(median_val)
                 self.imputation_stats[col] = {'strategy': 'median', 'value': median_val}
                 print(f"  → {col}: Filled {missing_count} ({missing_pct:.2f}%) with median = {median_val:.2f}")
             else:
                 # Categorical: use mode
                 mode_val = self.df[col].mode()[0] if len(self.df[col].mode()) > 0 else 'Unknown'
-                self.df[col].fillna(mode_val, inplace=True)
+                self.df[col] = self.df[col].fillna(mode_val)
                 self.imputation_stats[col] = {'strategy': 'mode', 'value': mode_val}
                 print(f"  → {col}: Filled {missing_count} ({missing_pct:.2f}%) with mode = '{mode_val}'")
 
@@ -276,12 +290,28 @@ class FeatureEngineer:
         self.df['day_of_week'] = self.df['order_date'].dt.dayofweek
         self.df['day_of_month'] = self.df['order_date'].dt.day
         self.df['month'] = self.df['order_date'].dt.month
-        self.df['is_weekend'] = self.df['day_of_week'].isin([5, 6]).astype(int)
+        self.add_weekend_flag()
 
         # Parse time and extract hour
         self.df['order_hour'] = pd.to_datetime(self.df['order_time'], format='%H:%M:%S', errors='coerce').dt.hour
         self.df['pickup_hour'] = pd.to_datetime(self.df['pickup_time'], format='%H:%M:%S', errors='coerce').dt.hour
 
+        self.add_time_of_day()
+
+        # Pickup delay (time between order and pickup)
+        self.df['pickup_delay_mins'] = (self.df['pickup_hour'] - self.df['order_hour']) * 60
+        self.df['pickup_delay_mins'] = self.df['pickup_delay_mins'].clip(lower=0, upper=180)
+
+        return self
+
+    def add_weekend_flag(self) -> 'FeatureEngineer':
+        """Derive is_weekend from day_of_week."""
+        self.df['is_weekend'] = self.df['day_of_week'].isin([5, 6]).astype(int)
+
+        return self
+
+    def add_time_of_day(self) -> 'FeatureEngineer':
+        """Derive time_period and is_rush_hour from order_hour."""
         # Time of day categories
         def get_time_period(hour):
             if pd.isna(hour):
@@ -301,10 +331,6 @@ class FeatureEngineer:
         self.df['is_rush_hour'] = self.df['order_hour'].apply(
             lambda x: 1 if (8 <= x <= 10) or (17 <= x <= 19) else 0 if pd.notna(x) else 0
         )
-
-        # Pickup delay (time between order and pickup)
-        self.df['pickup_delay_mins'] = (self.df['pickup_hour'] - self.df['order_hour']) * 60
-        self.df['pickup_delay_mins'] = self.df['pickup_delay_mins'].clip(lower=0, upper=180)
 
         return self
 
@@ -424,6 +450,66 @@ class FeatureScaler:
 
 
 # ============================================================================
+# TRAIN-TEST SPLIT
+# ============================================================================
+
+def split_features(df: pd.DataFrame, feature_columns: list, config: Config) -> tuple:
+    """Split the processed orders into X_train, X_test, y_train, y_test."""
+    y = df['delivery_status']
+    return train_test_split(
+        df[feature_columns], y,
+        test_size=config.TEST_SIZE,
+        random_state=config.RANDOM_STATE,
+        stratify=y
+    )
+
+
+# ============================================================================
+# NEW ORDERS
+# ============================================================================
+
+class OrderPreprocessor:
+    """Prepares new orders for the model exactly as the training orders were.
+
+    The scaler and the category codes are learned again from the processed
+    dataset, on the same training split, so they match the ones used in
+    training and nothing extra has to be saved with the model.
+    """
+
+    def __init__(self, processed: pd.DataFrame, config: Config = None):
+        self.config = config or Config()
+        self.encoders = {
+            col: LabelEncoder().fit(processed[col].astype(str))
+            for col in CATEGORICAL_COLUMNS
+        }
+        self.numerical_cols = [c for c in FEATURE_COLUMNS if not c.endswith('_encoded')]
+        X_train = split_features(processed, FEATURE_COLUMNS, self.config)[0]
+        self.scaler = StandardScaler().fit(X_train[self.numerical_cols])
+
+    def features(self, orders: pd.DataFrame) -> pd.DataFrame:
+        """Return the model's features in their own units, before scaling.
+
+        Each order needs agent_age, agent_rating, distance_km, day_of_week,
+        month, order_hour, pickup_delay_mins, weather, traffic, vehicle, area
+        and category. A category the model has never seen raises ValueError.
+        """
+        df = (FeatureEngineer(orders)
+              .add_weekend_flag()
+              .add_time_of_day()
+              .create_interaction_features()
+              .get_engineered_data())
+        for col, encoder in self.encoders.items():
+            df[f'{col}_encoded'] = encoder.transform(df[col].astype(str))
+        return df[FEATURE_COLUMNS]
+
+    def scale(self, features: pd.DataFrame) -> pd.DataFrame:
+        """Scale the features the way the training data was scaled."""
+        scaled = features.astype(dict.fromkeys(self.numerical_cols, float))
+        scaled[self.numerical_cols] = self.scaler.transform(features[self.numerical_cols])
+        return scaled
+
+
+# ============================================================================
 # MAIN PREPROCESSING PIPELINE
 # ============================================================================
 
@@ -494,49 +580,32 @@ class PreprocessingPipeline:
 
         # Step 6: Encode Categorical Features
         encoder = FeatureEncoder(self.df)
-        categorical_cols = ['weather', 'traffic', 'vehicle', 'area', 'category', 'time_period']
-        self.df = encoder.encode_categorical(categorical_cols)
+        self.df = encoder.encode_categorical(CATEGORICAL_COLUMNS)
 
         # Step 7: Select Features for Modeling
         print("\n" + "=" * 60)
         print("STEP 6: FEATURE SELECTION")
         print("=" * 60)
 
-        self.feature_columns = [
-            'agent_age', 'agent_rating', 'distance_km',
-            'day_of_week', 'month', 'is_weekend', 'order_hour',
-            'is_rush_hour', 'pickup_delay_mins',
-            'weather_severity', 'distance_traffic_interaction',
-            'risk_score', 'agent_experience_score',
-            'weather_encoded', 'traffic_encoded', 'vehicle_encoded',
-            'area_encoded', 'category_encoded', 'time_period_encoded'
-        ]
-
         # Ensure all features exist
-        self.feature_columns = [c for c in self.feature_columns if c in self.df.columns]
+        self.feature_columns = [c for c in FEATURE_COLUMNS if c in self.df.columns]
         print(f"  ✓ Selected {len(self.feature_columns)} features for modeling")
 
         # Handle any remaining NaN in feature columns
         for col in self.feature_columns:
             if self.df[col].isnull().any():
                 if self.df[col].dtype in ['int64', 'float64']:
-                    self.df[col].fillna(self.df[col].median(), inplace=True)
+                    self.df[col] = self.df[col].fillna(self.df[col].median())
                 else:
-                    self.df[col].fillna(0, inplace=True)
+                    self.df[col] = self.df[col].fillna(0)
 
         # Step 8: Split Data
         print("\n" + "=" * 60)
         print("STEP 7: TRAIN-TEST SPLIT")
         print("=" * 60)
 
-        X = self.df[self.feature_columns]
-        y = self.df['delivery_status']
-
-        self.X_train, self.X_test, self.y_train, self.y_test = train_test_split(
-            X, y,
-            test_size=self.config.TEST_SIZE,
-            random_state=self.config.RANDOM_STATE,
-            stratify=y
+        self.X_train, self.X_test, self.y_train, self.y_test = split_features(
+            self.df, self.feature_columns, self.config
         )
 
         print(f"  ✓ Training set: {len(self.X_train):,} samples")
